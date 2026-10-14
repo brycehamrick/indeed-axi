@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AxiError } from "axi-sdk-js";
+import type { Page } from "playwright-core";
 import {
   acquireLock,
   classifyUrl,
@@ -14,6 +15,7 @@ import {
   readSessionRecord,
   releaseLock,
   resolveStateDir,
+  waitForLogin,
   writeSessionRecord,
 } from "../src/browser/session.js";
 import { createRunDir, sanitizeHtml } from "../src/browser/artifacts.js";
@@ -86,16 +88,56 @@ describe("lock", () => {
 });
 
 describe("classifyUrl", () => {
-  it("classifies employer dashboard, auth pages, and away URLs", () => {
+  it("requires an app-section path on employer hosts", () => {
     expect(classifyUrl("https://employers.indeed.com/c/dashboard")).toBe("logged-in");
     expect(classifyUrl("https://hires.indeed.com/jobs")).toBe("logged-in");
     expect(classifyUrl("https://employers.indeed.com/candidates/123")).toBe("logged-in");
+    expect(classifyUrl("https://employers.indeed.com/jobs?status=open")).toBe("logged-in");
+    // logged-out shell: the bare root and non-app paths never prove a session
+    expect(classifyUrl("https://employers.indeed.com/")).toBe("away");
+    expect(classifyUrl("https://employers.indeed.com/pricing")).toBe("away");
     expect(classifyUrl("https://secure.indeed.com/auth")).toBe("auth");
     expect(classifyUrl("https://employers.indeed.com/login")).toBe("auth");
     expect(classifyUrl("https://www.indeed.com/viewjob?jk=x")).toBe("away");
     expect(classifyUrl("https://www.google.com/")).toBe("away");
     expect(classifyUrl("https://evilindeed.com/login")).toBe("away");
     expect(classifyUrl("not a url")).toBe("away");
+  });
+});
+
+describe("waitForLogin", () => {
+  function fakeLoginPage(url: () => string): Page {
+    return {
+      url,
+      locator: () => ({ count: async () => 0 }),
+    } as unknown as Page;
+  }
+
+  it("returns a stable app URL after the settle re-check", async () => {
+    const page = fakeLoginPage(() => "https://employers.indeed.com/jobs");
+    const url = await waitForLogin(page, { timeoutMs: 5000, sleep: async () => undefined });
+    expect(url).toBe("https://employers.indeed.com/jobs");
+  });
+
+  it("does not mistake a transient app URL for a session", async () => {
+    let current = "https://employers.indeed.com/jobs";
+    let prompts = 0;
+    let slept = 0;
+    const page = fakeLoginPage(() => current);
+    const url = await waitForLogin(page, {
+      timeoutMs: 5000,
+      onPrompt: () => {
+        prompts++;
+      },
+      sleep: async () => {
+        slept++;
+        // first settle lands on the sign-in redirect; login completes later
+        if (slept === 1) current = "https://secure.indeed.com/auth";
+        if (slept === 4) current = "https://employers.indeed.com/jobs";
+      },
+    });
+    expect(url).toBe("https://employers.indeed.com/jobs");
+    expect(prompts).toBe(1);
   });
 });
 

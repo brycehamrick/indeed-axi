@@ -102,13 +102,21 @@ const AUTH_HOST = /^(secure|auth|signin|account)\./i;
 const AUTH_PATH = /\/(login|signin|signup|register|logout|auth)(\/|$|\?|#)/i;
 const EMPLOYER_HOST = /^(employers|hires|dashboard|employer)\./i;
 /**
+ * Employer app-section paths. The employer host root serves a marketing
+ * shell to logged-out visitors before a client-side redirect to sign-in,
+ * so the bare host (and any non-app path) can never prove a session.
+ * Revise this list after live discovery when Indeed adds sections.
+ */
+const APP_PATH = /^\/(c|jobs|candidates|messages|reports|billing|settings)\b/i;
+/**
  * Classify a URL by login state without touching page internals, so the
  * heuristic stays testable and easy to revise after discovery.
  *
- * - employer hosts (employers/hires/dashboard.Indeed.com) -> logged-in
+ * - employer hosts (employers/hires/dashboard.indeed.com) on app-section
+ *   paths (/c/*, /jobs*, /candidates/*, ...) -> logged-in
  * - auth hosts (secure.indeed.com) and login-ish paths -> auth
- * - everything else (including www.indeed.com job-seeker pages and
- *   non-Indeed hosts) -> away
+ * - everything else (including the logged-out employer root shell,
+ *   www.indeed.com job-seeker pages, non-Indeed hosts) -> away
  */
 export function classifyUrl(raw) {
     let url;
@@ -124,7 +132,7 @@ export function classifyUrl(raw) {
     if (AUTH_HOST.test(host) || AUTH_PATH.test(url.pathname))
         return "auth";
     if (EMPLOYER_HOST.test(host))
-        return "logged-in";
+        return APP_PATH.test(url.pathname) ? "logged-in" : "away";
     return "away";
 }
 /**
@@ -144,22 +152,40 @@ export async function looksLikeLoginPage(page) {
  * Wait for manual login: poll the URL and DOM until an employer dashboard
  * page is reached. Timeout raises TIMEOUT with guidance; the caller keeps
  * the browser open (the daemon owns its lifecycle).
+ *
+ * A logged-in classification must survive a settle re-check: Indeed's SPA
+ * can briefly show an app URL to a logged-out visitor before flipping to
+ * a sign-in redirect, so the first hit alone cannot prove a session.
  */
 export async function waitForLogin(page, opts) {
     const pollMs = opts.pollMs ?? 500;
     const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     const deadline = Date.now() + opts.timeoutMs;
     let prompted = false;
+    const settledLoggedIn = async () => {
+        const first = page.url();
+        if (classifyUrl(first) !== "logged-in")
+            return null;
+        if (await looksLikeLoginPage(page))
+            return null;
+        await sleep(1500);
+        const settled = page.url();
+        if (classifyUrl(settled) !== "logged-in")
+            return null;
+        if (await looksLikeLoginPage(page))
+            return null;
+        return settled;
+    };
     for (;;) {
-        const state = classifyUrl(page.url());
-        if (state === "logged-in" && !(await looksLikeLoginPage(page)))
-            return page.url();
+        const settled = await settledLoggedIn();
+        if (settled)
+            return settled;
         if (!prompted) {
             // give redirects a moment before declaring a login is needed
             await sleep(1500);
-            const retryState = classifyUrl(page.url());
-            if (retryState === "logged-in" && !(await looksLikeLoginPage(page)))
-                return page.url();
+            const retry = await settledLoggedIn();
+            if (retry)
+                return retry;
             prompted = true;
             opts.onPrompt?.();
         }
