@@ -8,6 +8,8 @@ import {
   connectDaemon,
   ensureDaemon,
   readDaemonState,
+  resolveBrowserChoice,
+  resolveChromeExecutable,
   startDaemonBrowser,
   stopDaemonBrowser,
   writeDaemonState,
@@ -148,6 +150,100 @@ describe("ensureDaemon", () => {
     const result = await ensureDaemon(dir, deps);
     expect(result.started).toBe(true);
     expect(result.pid).toBe(4242);
+  });
+});
+
+describe("resolveBrowserChoice", () => {
+  it("defaults to auto and normalizes case/whitespace", () => {
+    expect(resolveBrowserChoice({})).toBe("auto");
+    expect(resolveBrowserChoice({ INDEED_BROWSER: " AUTO " })).toBe("auto");
+    expect(resolveBrowserChoice({ INDEED_BROWSER: "  CHROME " })).toBe("chrome");
+    expect(resolveBrowserChoice({ INDEED_BROWSER: " Chromium " })).toBe("chromium");
+  });
+
+  it("rejects unknown values as VALIDATION_ERROR", () => {
+    expect(() => resolveBrowserChoice({ INDEED_BROWSER: "firefox" })).toThrowError(AxiError);
+    expect(() => resolveBrowserChoice({ INDEED_BROWSER: "firefox" })).toThrowError(
+      /unknown INDEED_BROWSER value "firefox"/,
+    );
+  });
+});
+
+describe("resolveChromeExecutable", () => {
+  const bundled = () => "/cache/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const system = () => "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+  it("INDEED_BROWSER_BIN always wins", () => {
+    expect(
+      resolveChromeExecutable(
+        { INDEED_BROWSER_BIN: "/custom/chrome", INDEED_BROWSER: "chromium" },
+        { bundledPath: bundled, systemChromePath: system },
+      ),
+    ).toBe("/custom/chrome");
+    expect(
+      resolveChromeExecutable({ INDEED_BROWSER_BIN: "/custom/chrome" }, { bundledPath: () => null }),
+    ).toBe("/custom/chrome");
+  });
+
+  it("auto prefers the isolated bundled build over system Chrome", () => {
+    expect(resolveChromeExecutable({}, { bundledPath: bundled, systemChromePath: system })).toBe(
+      bundled(),
+    );
+  });
+
+  it("auto falls back to system Chrome when no bundled build exists", () => {
+    expect(resolveChromeExecutable({}, { bundledPath: () => null, systemChromePath: system })).toBe(
+      system(),
+    );
+  });
+
+  it("auto fails loud when neither browser exists", () => {
+    try {
+      resolveChromeExecutable({}, { bundledPath: () => null, systemChromePath: () => null });
+      expect.unreachable("must throw");
+    } catch (error) {
+      expect((error as AxiError).code).toBe("LAUNCH_ERROR");
+    }
+  });
+
+  it("INDEED_BROWSER=chromium resolves the Playwright-installed build only", () => {
+    expect(
+      resolveChromeExecutable(
+        { INDEED_BROWSER: "chromium" },
+        { bundledPath: bundled, systemChromePath: system },
+      ),
+    ).toBe(bundled());
+  });
+
+  it("INDEED_BROWSER=chromium fails loud when no bundled build exists", () => {
+    try {
+      resolveChromeExecutable(
+        { INDEED_BROWSER: "chromium" },
+        { bundledPath: () => null, systemChromePath: system },
+      );
+      expect.unreachable("must throw");
+    } catch (error) {
+      expect((error as AxiError).code).toBe("LAUNCH_ERROR");
+      expect((error as AxiError).suggestions).toContain("Run `npx playwright-core install chromium` to install it, or");
+    }
+  });
+
+  it("INDEED_BROWSER=chrome resolves system Chrome only", () => {
+    expect(
+      resolveChromeExecutable(
+        { INDEED_BROWSER: "chrome" },
+        { bundledPath: bundled, systemChromePath: system },
+      ),
+    ).toBe(system());
+    try {
+      resolveChromeExecutable(
+        { INDEED_BROWSER: "chrome" },
+        { bundledPath: bundled, systemChromePath: () => null },
+      );
+      expect.unreachable("must throw");
+    } catch (error) {
+      expect((error as AxiError).code).toBe("LAUNCH_ERROR");
+    }
   });
 });
 

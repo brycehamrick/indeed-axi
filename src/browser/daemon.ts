@@ -101,29 +101,113 @@ const LINUX_CHROME_PATHS = [
   "/usr/bin/chromium-browser",
 ];
 
-export function resolveChromeExecutable(env: NodeJS.ProcessEnv = process.env): string {
-  const explicit = env["INDEED_BROWSER_BIN"]?.trim();
-  if (explicit && explicit.length > 0) return explicit;
+export type BrowserChoice = "auto" | "chrome" | "chromium";
 
+/**
+ * Which Chromium-family browser the daemon launches (INDEED_BROWSER):
+ *
+ * - unset / `auto` (default): the Playwright-installed build when present,
+ *   else installed Google Chrome. The bundled build ships on macOS as its
+ *   own "Google Chrome for Testing.app" - the real Chrome engine in a
+ *   separate app bundle, so the Dock icon, app switcher, and profile
+ *   session of the user's daily Chrome are never touched. That isolation
+ *   makes it the preferred default; system Chrome is only a fallback for
+ *   machines without the bundled build.
+ * - `chromium`: the Playwright-installed build only. Fails loud when not
+ *   installed instead of silently reaching for system Chrome.
+ * - `chrome`: installed Google Chrome only. On macOS this shares the
+ *   Chrome.app bundle with the daily browser (one Dock icon; clicking it
+ *   focuses whichever instance is running). Opt in only when the exact
+ *   production browser matters more than isolation.
+ *
+ * `INDEED_BROWSER_BIN` always wins over this choice.
+ */
+export function resolveBrowserChoice(env: NodeJS.ProcessEnv = process.env): BrowserChoice {
+  const value = env["INDEED_BROWSER"]?.trim().toLowerCase();
+  if (!value || value === "auto") return "auto";
+  if (value === "chrome" || value === "chromium") return value;
+  throw new AxiError(
+    `unknown INDEED_BROWSER value "${value}" (expected "auto", "chrome", or "chromium")`,
+    "VALIDATION_ERROR",
+    [
+      "Leave INDEED_BROWSER unset (or \"auto\") for the isolated Playwright-installed browser, or set \"chrome\"/\"chromium\" to force one",
+    ],
+  );
+}
+
+export type BundledPath = () => string | null;
+
+/** Playwright-installed chromium executable, when actually on disk. */
+export const defaultBundledPath: BundledPath = () => {
+  try {
+    const bundled = chromium.executablePath();
+    return bundled && existsSync(bundled) ? bundled : null;
+  } catch {
+    return null; // not installed
+  }
+};
+
+export type SystemChromePath = () => string | null;
+
+/** Installed Google Chrome (or distro Chromium) executable, when present. */
+export const defaultSystemChromePath: SystemChromePath = () => {
   for (const candidate of [...MAC_CHROME_PATHS, ...LINUX_CHROME_PATHS]) {
     if (existsSync(candidate)) return candidate;
   }
+  return null;
+};
 
-  // Playwright-installed bundled chromium, when present.
-  try {
-    const bundled = chromium.executablePath();
-    if (bundled && existsSync(bundled)) return bundled;
-  } catch {
-    // not installed - fall through to the error
+export interface ExecutableResolvers {
+  bundledPath?: BundledPath;
+  systemChromePath?: SystemChromePath;
+}
+
+export function resolveChromeExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+  resolvers: ExecutableResolvers = {},
+): string {
+  const explicit = env["INDEED_BROWSER_BIN"]?.trim();
+  if (explicit && explicit.length > 0) return explicit;
+
+  const choice = resolveBrowserChoice(env);
+  const bundled = (resolvers.bundledPath ?? defaultBundledPath)();
+  const system = (resolvers.systemChromePath ?? defaultSystemChromePath)();
+
+  if (choice === "chromium") {
+    if (bundled) return bundled;
+    throw new AxiError(
+      "INDEED_BROWSER=chromium but no Playwright-installed chromium was found",
+      "LAUNCH_ERROR",
+      [
+        "Run `npx playwright-core install chromium` to install it, or",
+        "Set INDEED_BROWSER_BIN to a Chrome/Chromium binary path, or",
+        "Unset INDEED_BROWSER to fall back to installed Google Chrome",
+      ],
+    );
+  }
+  if (choice === "chrome") {
+    if (system) return system;
+    throw new AxiError(
+      "INDEED_BROWSER=chrome but no installed Google Chrome was found",
+      "LAUNCH_ERROR",
+      [
+        "Install Google Chrome, or",
+        "Unset INDEED_BROWSER to use the Playwright-installed chromium, or",
+        "Set INDEED_BROWSER_BIN to a Chrome/Chromium binary path",
+      ],
+    );
   }
 
+  // auto: prefer the isolated bundled build; system Chrome is the fallback.
+  const resolved = bundled ?? system;
+  if (resolved) return resolved;
   throw new AxiError(
     "no usable Chrome/Chromium found for the browser transport",
     "LAUNCH_ERROR",
     [
+      "Run `npx playwright-core install chromium` for an isolated browser, or",
       "Install Google Chrome, or",
-      "Set INDEED_BROWSER_BIN to a Chrome/Chromium binary path, or",
-      "Run `npx playwright@latest install chromium` for a bundled browser",
+      "Set INDEED_BROWSER_BIN to a Chrome/Chromium binary path",
     ],
   );
 }

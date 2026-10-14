@@ -22,9 +22,13 @@ npx -y indeed-axi@latest jobs list
 npx -y indeed-axi skill install
 ```
 
-Requires Node 20+ and a Chrome/Chromium (`INDEED_BROWSER_BIN` can point to a
-specific binary; installed Google Chrome is auto-detected, then any
-Playwright-installed chromium).
+Requires Node 20+ and a Chrome/Chromium. By default the daemon runs the
+Playwright-installed browser when available (on macOS its own "Google Chrome
+for Testing.app" - real Chrome engine in a separate app bundle, fully
+isolated from your daily Chrome; install with
+`npx playwright-core install chromium`), falling back to installed Google
+Chrome. Override with `INDEED_BROWSER` (`auto` default, `chromium`, or
+`chrome`) or `INDEED_BROWSER_BIN` (explicit binary path; always wins).
 
 ## Auth
 
@@ -217,7 +221,9 @@ indeed-axi auth login                # visible Chrome; log in manually (2FA incl
 
 The skill installer is idempotent (`--force` overwrites a changed version,
 `--dir <path>` targets another skills directory). Optional env:
-`INDEED_STATE_DIR` (default `~/.indeed-axi`) and `INDEED_BROWSER_BIN`.
+`INDEED_STATE_DIR` (default `~/.indeed-axi`), `INDEED_BROWSER` (`auto`
+default, `chromium`, or `chrome`), and `INDEED_BROWSER_BIN` (explicit binary
+path; always wins).
 
 Candidate packets live under `~/.indeed-axi/store/` per machine and are
 never synced - sync them live with `candidates sync` instead. Indeed
