@@ -25,13 +25,15 @@ export async function homeCommand(args, ctx) {
         browser: daemon.running
             ? {
                 running: true,
-                port: daemon.port,
+                mode: daemon.mode ?? "launch",
+                ...(daemon.label ? { label: daemon.label } : {}),
+                ...(daemon.port !== undefined ? { port: daemon.port } : {}),
                 pid: daemon.pid,
                 ...(daemon.browserVersion ? { version: daemon.browserVersion } : {}),
             }
             : { running: false },
         help: [
-            "Run `indeed-axi auth login` to establish the employer session (visible Chrome, manual login)",
+            "Run `indeed-axi auth login` to establish the employer session (the browser the Playwright CLI config selects, manual login)",
             "Run `indeed-axi browser open` to start browsing the employer dashboard",
             "Run `indeed-axi discover` to record dashboard traffic for domain commands",
             "Run `indeed-axi setup hooks` for ambient session context",

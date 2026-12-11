@@ -6,7 +6,7 @@ import { clipLines, DEFAULT_LINE_LIMIT, filterLines, isValidKey, parseTarget, SN
 import { createRunDir } from "../browser/artifacts.js";
 export const BROWSER_HELP = `indeed-axi browser - drive the Indeed employer interface (playwright-axi loop)
 
-The persistent headed Chrome on the employer profile. Commands share one
+The persistent headed browser on the employer session. Commands share one
 browser (the daemon): snapshot returns an outline with [ref=eN] tags, and
 click/fill/select act on those refs, then return a fresh snapshot. Refs are
 valid until the next snapshot or navigation - take a fresh snapshot after
@@ -15,7 +15,7 @@ page changes; stale refs fail loudly as STALE_REF.
 subcommands:
   browser open [--url <url>]      start/attach the browser, navigate, snapshot
   browser status                  daemon liveness (never starts anything)
-  browser close                   stop the browser
+  browser close                   stop the browser (detach: the browser keeps running)
   browser goto <url>              navigate to an indeed.com URL and snapshot
   browser snapshot [--full] [--query <terms>]   page outline with refs
   browser find <terms...>         filtered outline lines with context
@@ -30,8 +30,16 @@ subcommands:
 flags (per subcommand):
   --url <url>, --full, --query <terms>, --submit, --path <file>, --json
 
+Which browser: whatever the Playwright CLI is configured to use
+(~/.playwright/cli.config.json, then the working directory, then
+PLAYWRIGHT_MCP_* variables; the default is Google Chrome). By default
+indeed-axi launches it on its own profile; PLAYWRIGHT_MCP_EXTENSION=true
+works in a tab of your running Chrome instead (one approval in that
+browser). See \`indeed-axi auth --help\`.
+
 Scoping: navigation and actions are limited to *.indeed.com pages - the
-authenticated profile is never pointed elsewhere. Login state is detected
+authenticated profile is never pointed elsewhere, and in your own browser
+only the tab indeed-axi opened is ever touched. Login state is detected
 heuristically (URL + password-input check).
 
 examples:
@@ -159,9 +167,11 @@ async function open(args, ctx) {
     return renderResult({
         browser: {
             started: ensured.started,
-            port: ensured.port,
+            mode: ensured.mode ?? "launch",
+            ...(ensured.label ? { label: ensured.label } : {}),
+            ...(ensured.port !== undefined ? { port: ensured.port } : {}),
             pid: ensured.pid,
-            ...(ensured.startedAt ? { since: ensured.startedAt } : {}),
+            ...(ensured.since ? { since: ensured.since } : {}),
         },
         ...view,
         help: [
@@ -183,14 +193,18 @@ async function status(args, ctx) {
         browser: probe.running
             ? {
                 running: true,
-                port: probe.port,
+                mode: probe.mode ?? "launch",
+                ...(probe.label ? { label: probe.label } : {}),
+                ...(probe.port !== undefined ? { port: probe.port } : {}),
                 pid: probe.pid,
                 ...(probe.browserVersion ? { version: probe.browserVersion } : {}),
             }
             : { running: false },
         help: probe.running
             ? ["Run `indeed-axi browser snapshot` for the current page outline"]
-            : ["Run `indeed-axi browser open` to start the browser (visible Chrome window)"],
+            : [
+                "Run `indeed-axi browser open` to start the browser - the one the Playwright CLI config selects",
+            ],
     }, json);
 }
 const CLOSE_FLAGS = {
@@ -204,7 +218,12 @@ async function close(args, ctx) {
     const result = await ctx.daemon.stop();
     return renderResult({
         browser: { running: false, result },
-        help: ["Run `indeed-axi browser open` to start it again"],
+        help: result === "detached"
+            ? [
+                "The browser keeps running: indeed-axi closed only its own tab and connection",
+                "Run `indeed-axi browser open` to attach to it again",
+            ]
+            : ["Run `indeed-axi browser open` to start it again"],
     }, json);
 }
 const GOTO_FLAGS = {

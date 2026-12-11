@@ -51,12 +51,22 @@ Transport layer  browser daemon (Playwright over CDP, headed, persistent
 ### Transport
 
 **Browser-only.** Indeed exposes no public API to self-serve employers, so
-everything goes through one persistent, headed Chrome:
+everything goes through one persistent, headed browser:
 
-- A **daemon**: Chrome launched detached on a dedicated persistent profile
-  (`~/.indeed-axi/browser-profile`) with a local DevTools port. Commands
-  connect over CDP, act, and disconnect; the browser stays alive between
-  commands (interactive state — page position, refs — must survive).
+- **Which browser is the Playwright CLI's call, not ours.** indeed-axi
+  resolves the same settings `playwright-cli` does (`~/.playwright/cli.config.json`,
+  the working directory's config, the `PLAYWRIGHT_MCP_*` variables); the
+  default is the CLI default, Google Chrome.
+- A **daemon** in one of two shapes. By default Chrome is launched detached
+  on a dedicated persistent profile (`~/.indeed-axi/browser-profile`) with
+  a local DevTools port. Commands connect over CDP, act, and disconnect; the
+  browser stays alive between commands (interactive state - page position,
+  refs - must survive).
+- Or, when the Playwright config says so (`PLAYWRIGHT_MCP_EXTENSION`, the
+  mechanism behind `playwright-cli attach --extension`, or
+  `browser.cdpEndpoint`), the user's **already running** browser: a holder
+  process connects once and indeed-axi works in exactly one tab of its own
+  there, closing only that tab when done.
 - All browsing is **headed**. Never headless. The user can always watch.
 - Login is **manual** (email/password, 2FA, verification codes) through the
   persistent profile; the session cookie survives browser restarts.
@@ -66,7 +76,8 @@ everything goes through one persistent, headed Chrome:
   indeed.com: no cookie export, no replaying requests through a separate
   HTTP client. Reads/writes of the app's own JSON API (once discovered) go
   through **in-page same-origin fetch** from the authenticated session.
-- **Scoping:** navigation and actions are limited to `*.indeed.com`.
+- **Scoping:** navigation and actions are limited to `*.indeed.com`, and in
+  the user's own browser to the single tab indeed-axi opened.
 - **Human-pace by design:** Indeed runs bot detection. Real Chrome, real
   profile, visible window, rate-limited actions. No bulk-blast anything.
 
@@ -109,7 +120,8 @@ All ten AXI principles apply (see AGENTS.md). Highlights:
 ## Technology
 
 - Node.js 20+, TypeScript strict mode, npm (committed `dist/`), `axi-sdk-js`
-  for the CLI runtime, `playwright-core` (persistent Chrome + CDP connect),
+  for the CLI runtime, `playwright-core` (persistent browser + CDP connect,
+  the extension bridge and `browser.bind()` from its internal bundle),
   Vitest with fully mocked transports.
 
 ## Command surface

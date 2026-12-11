@@ -3,7 +3,15 @@ import { join } from "node:path";
 import { AxiError } from "axi-sdk-js";
 import type { Page } from "playwright-core";
 import { classifyUrl, looksLikeLoginPage, waitForLogin, writeSessionRecord, type BrowserAuthState } from "./session.js";
-import { ensureDaemon, withDaemonPage, type DaemonConnection, type DaemonDeps } from "./daemon.js";
+import {
+  ensureDaemon,
+  withDaemonPage,
+  type DaemonBrowserInfo,
+  type DaemonConnection,
+  type DaemonDeps,
+  type DaemonMode,
+} from "./daemon.js";
+import { resolvePlaywrightBrowser } from "./target.js";
 import { createRecorder, type CapturedExchange } from "./capture.js";
 import { createRunDir, sanitizeHtml, writeText, type RunDir } from "./artifacts.js";
 
@@ -16,14 +24,27 @@ import { createRunDir, sanitizeHtml, writeText, type RunDir } from "./artifacts.
 export const EMPLOYER_URL = "https://employers.indeed.com/";
 
 export interface RunnerDeps extends DaemonDeps {
-  /** Progress channel during interactive waits (defaults to stderr). */
-  notice?: (line: string) => void;
   stdin?: NodeJS.ReadableStream;
+}
+
+/** What to tell the user when the browser has just been opened. */
+export function openedNotice(browser: { mode?: DaemonMode; browser?: DaemonBrowserInfo }): string {
+  const label = browser.browser?.label ?? "the browser";
+  const mode = browser.mode ?? "launch";
+  if (mode === "attach") {
+    return `[indeed-axi] opened an Indeed tab in ${label} - your own browser profile; only that tab is touched`;
+  }
+  if (mode === "extension") {
+    return `[indeed-axi] opened an Indeed tab in ${label} - your own browser profile, through the Playwright extension; only that tab is touched`;
+  }
+  return `[indeed-axi] opened Indeed employers in a visible window (${label})`;
 }
 
 export interface LoginResult {
   url: string;
   started: boolean;
+  mode: DaemonMode;
+  label: string;
 }
 
 export async function runLogin(opts: {
@@ -37,7 +58,6 @@ export async function runLogin(opts: {
   return withDaemonPage(
     opts.stateDir,
     async (conn: DaemonConnection) => {
-      notice("[indeed-axi] opened Indeed employers in a visible Chrome window");
       await conn.page.goto(EMPLOYER_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
       const url = await waitForLogin(conn.page, {
         timeoutMs: opts.timeoutMs,
@@ -47,7 +67,7 @@ export async function runLogin(opts: {
           ),
       });
       writeSessionRecord(opts.stateDir, { lastLogin: new Date().toISOString(), url });
-      return { url, started };
+      return { url, started, mode: conn.mode, label: conn.label };
     },
     deps,
   );
@@ -57,6 +77,8 @@ export interface ProbeResult {
   state: BrowserAuthState;
   url: string;
   started: boolean;
+  mode: DaemonMode;
+  label: string;
 }
 
 /** Ensure the browser, open the dashboard, classify the session. */
@@ -80,20 +102,17 @@ export async function runProbe(opts: {
       if (effective === "logged-in") {
         writeSessionRecord(opts.stateDir, { lastLogin: new Date().toISOString(), url });
       }
-      return { state: effective, url, started };
+      return { state: effective, url, started, mode: conn.mode, label: conn.label };
     },
     deps,
   );
 }
 
-async function ensureQuiet(
-  stateDir: string,
-  deps: RunnerDeps,
-): Promise<{ started: boolean }> {
+async function ensureQuiet(stateDir: string, deps: RunnerDeps): Promise<{ started: boolean }> {
   const state = await ensureDaemon(stateDir, deps);
   if (state.started) {
     const notice = deps.notice ?? ((line: string) => console.error(line));
-    notice("[indeed-axi] starting the browser (visible Chrome window)...");
+    notice(openedNotice(state));
   }
   return { started: state.started };
 }
@@ -130,6 +149,21 @@ export async function runDiscover(opts: {
   const deps = opts.deps ?? {};
   const notice = deps.notice ?? ((line: string) => console.error(line));
   const stdin = deps.stdin ?? process.stdin;
+
+  // A recording traces the whole browser context. Connected to a browser the
+  // user has running, that is every one of their tabs - so discover never
+  // attaches, by CDP or through the extension.
+  const target = resolvePlaywrightBrowser(deps.env, { cwd: deps.cwd });
+  if (target.kind !== "launch") {
+    throw new AxiError(
+      "discover records the whole browser context, so it needs indeed-axi's own browser profile",
+      "VALIDATION_ERROR",
+      [
+        `Remove ${target.kind === "attach" ? "browser.cdpEndpoint" : "the extension setting"} from ${target.source} so indeed-axi launches its own browser for the recording`,
+        "Connecting would record every tab of a browser that is already running",
+      ],
+    );
+  }
 
   const run: RunDir = createRunDir(opts.stateDir, "discover");
   const documentsDir = join(run.dir, "documents");

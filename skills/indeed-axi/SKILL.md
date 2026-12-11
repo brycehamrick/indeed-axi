@@ -7,17 +7,41 @@ description: Use indeed-axi for Indeed employer-dashboard tasks - listing jobs, 
 
 Agent-ergonomic CLI over the Indeed employer dashboard via a persistent
 authenticated browser. TOON output, structured errors, `help[]` next steps.
-There is no Indeed employer API - everything goes through the visible Chrome
-session this tool manages.
+There is no Indeed employer API - everything goes through the browser
+session this tool manages (its own window, or one tab in the user's Chrome).
 
 ## Session model
 
-One visible Chrome (headed, dedicated profile at `~/.indeed-axi/`) stays
-alive between commands (the daemon). Login is manual once: `indeed-axi
-auth login` (waits for you to complete 2FA), then the session persists.
-Domain commands (jobs/candidates/messages) start the browser automatically
-when needed, land on the dashboard, and reuse the authenticated session -
-a Chrome window may appear; that is expected and it is the audit trail.
+One visible browser (headed) stays alive between commands (the daemon).
+Which browser is not indeed-axi's call: it is whatever the Playwright CLI is
+configured to use - `~/.playwright/cli.config.json`, then
+`.playwright/cli.config.json` in the working dir, then `PLAYWRIGHT_MCP_*`
+variables (no config = Google Chrome). `indeed-axi auth status` shows what
+that resolves to. Login is manual once: `indeed-axi auth login` (waits for
+you to complete 2FA), then the session persists. Domain commands
+(jobs/candidates/messages) start the browser automatically when needed, land
+on the dashboard, and reuse the authenticated session - a browser window may
+appear; that is expected and it is the audit trail.
+
+Two ways to run, both from the same Playwright settings:
+
+- **Launched (default):** a dedicated profile at `~/.indeed-axi/` - never
+  the user's primary Chrome profile.
+- **The user's own Chrome** (`PLAYWRIGHT_MCP_EXTENSION=true`, the mechanism
+  behind `playwright-cli attach --extension`; or `browser.cdpEndpoint` in the
+  Playwright config): works in the signed-in session the user already has,
+  in **one tab of indeed-axi's own**. Nothing else in that browser is
+  touched; `indeed-axi browser close` closes that tab and the connection,
+  and the browser keeps running. The extension asks for approval on a page
+  in that browser unless `PLAYWRIGHT_MCP_EXTENSION_TOKEN` matches its token.
+  Use this when the user asks to work "in my Chrome" / "with my current
+  session"; otherwise leave it to the config.
+
+The variable is read from the environment, so when the user exports
+`PLAYWRIGHT_MCP_EXTENSION=true` every command attaches to their running
+Chrome - check `auth status` for the `mode` before assuming a window of
+indeed-axi's own will open. `PLAYWRIGHT_MCP_EXTENSION=false indeed-axi
+<command>` opts a single command out; `discover` needs that.
 
 ## Domain commands (the hiring surface)
 
@@ -95,6 +119,9 @@ indeed-axi messages unread                          # live unread count
 - Anything that submits, sends, or changes state happens in the visible
    window under the user's eye. Narrate before acting on buttons that
    submit/send/reject.
+- In the user's own browser (extension / CDP mode), act only in the
+   indeed-axi tab: never navigate, read, or close the user's other tabs, and
+   say so when you attach to it. `discover` does not run in that mode.
 - If a session drops to a login page, stop and tell the user to run
   `indeed-axi auth login` - never enter credentials yourself.
 - Human-pace: no rapid-fire bulk actions; Indeed runs bot detection.
@@ -112,10 +139,12 @@ the schema drifted: re-run discover, re-extract the query, update the doc.
 
 ## Auth commands
 
-- `indeed-axi auth status [--browser]` - record, or live probe with `--browser`
-- `indeed-axi auth login [--timeout <ms>]` - visible Chrome, manual login wait
-- `indeed-axi auth logout [--purge]` - close browser, clear record, optional
-  profile delete
+- `indeed-axi auth status [--browser]` - which browser the Playwright config
+  selects + the record, or a live probe with `--browser`
+- `indeed-axi auth login [--timeout <ms>]` - open the browser, manual login wait
+- `indeed-axi auth logout [--purge]` - close the browser, clear the record,
+  optional profile delete (a browser that is the user's own is only
+  detached from, never purged or stopped)
 
 ## Invocation
 

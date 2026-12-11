@@ -17,7 +17,7 @@ export const DESCRIPTION = "Indeed for agents - a persistent authenticated brows
 const TOP_LEVEL_HELP = `indeed-axi - ${DESCRIPTION}
 
 commands:
-  browser open           start/attach the visible Chrome and snapshot the dashboard
+  browser open           start/attach the browser and snapshot the dashboard
   browser snapshot       page outline with [ref=eN] tags (--full, --query)
   browser click|fill     act on refs from the snapshot, get a fresh snapshot
   browser goto|find|select|press|eval|screenshot|console|status|close
@@ -31,7 +31,7 @@ commands:
   digest                 ranked hiring review over the local store (offline)
   score record <id>      record a screening score (--note --confirm syncs to Indeed)
   skill install          install the agent skill (npx-able, idempotent)
-  auth login             open a visible Chrome window, wait for manual login
+  auth login             open the browser, wait for manual login
   auth status            browser session state (--browser to probe live)
   auth logout            close the browser, clear the record (--purge deletes the profile)
   discover               record a manual employer-dashboard session (dev command)
@@ -40,9 +40,16 @@ commands:
 global flags: --help, -v/--version, update (self-update)
 
 auth: none to configure - Indeed exposes no public employer API. Login is
-manual through the persistent profile (2FA included). Browser state lives
+manual through the browser session (2FA included). Browser state lives
 in ~/.indeed-axi/ (override with INDEED_STATE_DIR). Navigation is scoped
 to *.indeed.com; one headed browser at a time.
+
+browser: the same one the Playwright CLI is configured to use -
+~/.playwright/cli.config.json, then .playwright/cli.config.json in the
+working directory, then PLAYWRIGHT_MCP_* variables (no config = Google
+Chrome, the Playwright CLI default). By default indeed-axi launches it on
+its own profile; PLAYWRIGHT_MCP_EXTENSION=true works in a tab of your
+running Chrome instead, and browser.cdpEndpoint attaches over CDP.
 
 run \`indeed-axi <command> --help\` for a command reference.`;
 const COMMAND_HELP = {

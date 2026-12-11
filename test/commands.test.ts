@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AxiError } from "axi-sdk-js";
@@ -65,7 +65,15 @@ interface CtxOverrides {
   page?: Page;
   daemonRunning?: boolean;
   probeState?: string;
+  /** What the Playwright CLI config is taken to select. */
+  target?: Record<string, unknown>;
+  /** The browser a login/probe ends up in. */
+  mode?: "launch" | "attach" | "extension";
+  label?: string;
+  stopResult?: "stopped" | "detached" | "not-running";
 }
+
+const LAUNCH_LABEL = "Google Chrome (channel: chrome)";
 
 function makeCtx(overrides: CtxOverrides = {}): { ctx: CommandContext; page: Page } {
   const stateDir = tempStateDir();
@@ -80,16 +88,23 @@ function makeCtx(overrides: CtxOverrides = {}): { ctx: CommandContext; page: Pag
     contexts: () => [context],
     close: async () => undefined,
   };
+  const mode = overrides.mode ?? "launch";
+  const label = overrides.label ?? (mode === "launch" ? LAUNCH_LABEL : `running Google Chrome (${mode})`);
+  const target = overrides.target ?? (mode === "launch"
+    ? { mode: "launch", label: LAUNCH_LABEL, source: "Playwright CLI default", channel: "chrome" }
+    : { mode, label, source: "test", channel: "chrome" });
   const ctx: CommandContext = {
     config: { stateDir },
     stateDir,
     env: {},
     browser: {
-      login: async () => ({ url: "https://employers.indeed.com/c/dashboard", started: true }),
+      login: async () => ({ url: "https://employers.indeed.com/c/dashboard", started: true, mode, label }),
       probe: async () => ({
         state: overrides.probeState ?? "logged-in",
         url: "https://employers.indeed.com/c/dashboard",
         started: false,
+        mode,
+        label,
       }),
       discover: async () => ({
         runDir: join(stateDir, "runs", "discover-x"),
@@ -103,18 +118,21 @@ function makeCtx(overrides: CtxOverrides = {}): { ctx: CommandContext; page: Pag
     },
     daemon: {
       ensure: async () => ({
+        started: true,
+        mode,
+        label,
         port: 46000,
         pid: 4242,
-        startedAt: "2026-09-28T00:00:00Z",
-        started: true,
+        since: "2026-09-28T00:00:00Z",
       }),
       withPage: async <T>(fn: (conn: { browser: typeof browser; context: BrowserContext; page: Page; disconnect(): Promise<void> }) => Promise<T>) =>
         fn({ browser, context, page, disconnect: async () => undefined }),
       probe: async () =>
         overrides.daemonRunning === false
           ? { running: false }
-          : { running: true, port: 46000, pid: 4242, browserVersion: "Chrome/130.0.0.0" },
-      stop: async () => "stopped" as const,
+          : { running: true, mode, label, port: 46000, pid: 4242, browserVersion: "Chrome/130.0.0.0" },
+      stop: async () => overrides.stopResult ?? ("stopped" as const),
+      target: () => target,
     },
   };
   return { ctx, page };
@@ -161,15 +179,120 @@ describe("auth", () => {
     expect(result.auth.browser_session.session_record).toBe("deleted");
     expect(result.browser).toBe("stopped");
   });
+
+  it("status reports which browser the Playwright config selects", async () => {
+    const { ctx } = makeCtx();
+    const result = (await authCommand(["status"], ctx)) as {
+      auth: { browser_session: Record<string, unknown> };
+    };
+    expect(result.auth.browser_session["browser"]).toMatchObject({
+      mode: "launch",
+      channel: "chrome",
+      label: "Google Chrome (channel: chrome)",
+      source: "Playwright CLI default",
+    });
+    expect(result.auth.browser_session["profile"]).toBe("missing");
+  });
+
+  it("status --browser names the browser the probe ran in", async () => {
+    const { ctx } = makeCtx({ mode: "extension" });
+    const result = (await authCommand(["status", "--browser"], ctx)) as {
+      auth: { browser_session: { live: Record<string, unknown>; profile: string } };
+    };
+    expect(result.auth.browser_session.live).toMatchObject({
+      state: "logged-in",
+      mode: "extension",
+      browser: "running Google Chrome (extension)",
+    });
+    expect(result.auth.browser_session.profile).toBe("not used (extension sessions run in your own browser)");
+  });
+
+  it("status diagnoses an invalid Playwright config instead of throwing", async () => {
+    const { ctx } = makeCtx({
+      target: { error: "PLAYWRIGHT_MCP_BROWSER selects firefox; indeed-axi drives the Chromium family only" },
+    });
+    const result = (await authCommand(["status"], ctx)) as {
+      auth: { browser_session: Record<string, unknown> };
+    };
+    expect(result.auth.browser_session["browser"]).toEqual({
+      error: "PLAYWRIGHT_MCP_BROWSER selects firefox; indeed-axi drives the Chromium family only",
+    });
+  });
+
+  it("login in a browser the user already had open reports that profile", async () => {
+    const { ctx } = makeCtx({
+      mode: "extension",
+      target: {
+        mode: "extension",
+        label: "running Google Chrome (Playwright extension)",
+        source: "PLAYWRIGHT_MCP_EXTENSION",
+        channel: "chrome",
+      },
+    });
+    const result = (await authCommand(["login"], ctx)) as {
+      auth: { browser_session: Record<string, unknown> };
+      help: string[];
+    };
+    expect(result.auth.browser_session["profile"]).toBe("your own browser (Playwright extension)");
+    expect(result.auth.browser_session["browser"]).toBe("running (running Google Chrome (extension))");
+    expect(result.help.join(" ")).toContain("stored nothing but its record");
+  });
+
+  it("logout never purges or stops a browser that is the user's own", async () => {
+    const { ctx } = makeCtx({
+      mode: "attach",
+      target: { mode: "attach", label: "running Google Chrome (attached)", source: "browser.cdpEndpoint", endpoint: "chrome" },
+      stopResult: "detached",
+    });
+    mkdirSync(join(ctx.stateDir, "browser-profile"), { recursive: true });
+    writeSessionRecord(ctx.stateDir, { lastLogin: "x", url: "y" });
+    const result = (await authCommand(["logout", "--purge"], ctx)) as {
+      auth: { browser_session: Record<string, unknown> };
+      browser: string;
+      help: string[];
+    };
+    expect(result.auth.browser_session).toEqual({
+      session_record: "deleted",
+      profile: "not used (attached sessions run in your own browser)",
+    });
+    expect(result.browser).toBe("detached");
+    expect(result.help.join(" ")).toContain("Nothing to purge");
+    // --purge deleted nothing of the user's
+    expect(existsSync(join(ctx.stateDir, "browser-profile"))).toBe(true);
+  });
 });
 
 describe("browser", () => {
   it("open ensures the daemon and returns the outline", async () => {
     const { ctx } = makeCtx();
     const result = (await browserCommand(["open"], ctx)) as Record<string, unknown>;
-    expect(result["browser"]).toMatchObject({ started: true, port: 46000 });
+    expect(result["browser"]).toMatchObject({
+      started: true,
+      port: 46000,
+      mode: "launch",
+      label: "Google Chrome (channel: chrome)",
+    });
     const outline = result["outline"] as string[];
     expect(outline.some((line) => line.includes("Jane Doe"))).toBe(true);
+  });
+
+  it("status names the mode and browser, or the way to start one", async () => {
+    const running = (await browserCommand(["status"], makeCtx({ mode: "extension" }).ctx)) as Record<string, unknown>;
+    expect(running["browser"]).toMatchObject({
+      running: true,
+      mode: "extension",
+      label: "running Google Chrome (extension)",
+    });
+    const idle = (await browserCommand(["status"], makeCtx({ daemonRunning: false }).ctx)) as Record<string, unknown>;
+    expect(idle["browser"]).toEqual({ running: false });
+    expect((idle["help"] as string[]).join(" ")).toContain("Playwright CLI config");
+  });
+
+  it("close on an attached browser says it keeps running", async () => {
+    const { ctx } = makeCtx({ mode: "extension", stopResult: "detached" });
+    const result = (await browserCommand(["close"], ctx)) as Record<string, unknown>;
+    expect(result["browser"]).toEqual({ running: false, result: "detached" });
+    expect((result["help"] as string[]).join(" ")).toContain("keeps running");
   });
 
   it("open rejects off-indeed urls", async () => {

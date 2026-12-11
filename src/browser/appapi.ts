@@ -8,9 +8,11 @@ import { EMPLOYER_URL } from "./runners.js";
  * In-page GraphQL transport for the Indeed employer API
  * (apis.indeed.com/graphql), adapted from the manychat-axi appfetch pattern.
  *
- * The Playwright-controlled browser (already authenticated via the
- * persistent profile) performs the fetches from inside a dashboard page -
- * the browser session stays the only client; cookies are never exported.
+/**
+ * The Playwright-controlled browser (authenticated on the persistent
+ * profile, or the user's own when attached) performs the fetches from inside
+ * a dashboard page - the browser session stays the only client; cookies are
+ * never exported.
  *
  * Auth headers are not stored anywhere: at connect time we sniff the exact
  * headers the dashboard itself sends to the GraphQL endpoint (reloading the
@@ -121,7 +123,7 @@ export function captureGraphqlHeaders(
                 new AxiError(
                   `the employer session is not signed in (landed on ${page.url()})`,
                   "AUTH_ERROR",
-                  ["Run `indeed-axi auth login` to log in (visible Chrome, manual), then retry"],
+                  ["Run `indeed-axi auth login` to log in (manual), then retry"],
                 ),
               ),
             );
@@ -252,12 +254,15 @@ export async function withAppApi<T>(
         throw new AxiError(
           `the employer session is not signed in (landed on ${settled})`,
           "AUTH_ERROR",
-          ["Run `indeed-axi auth login` to log in (visible Chrome, manual), then retry"],
+          ["Run `indeed-axi auth login` to log in (manual), then retry"],
         );
       }
     }
     const context = conn.context as unknown as ContextLike;
-    const headers = await captureGraphqlHeaders(context, conn.page);
+    // In a browser the user is also using, listen on our tab only: the
+    // whole context would be every tab they have open.
+    const source = (conn.mode === "launch" ? context : (conn.page as unknown as ContextLike)) as ContextLike;
+    const headers = await captureGraphqlHeaders(source, conn.page);
     // Let the SPA settle after whatever navigation produced the captured
     // request (reloads destroy execution contexts mid-evaluate otherwise).
     await conn.page

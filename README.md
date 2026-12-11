@@ -6,11 +6,12 @@ dashboard. [AXI](https://axi.md)-compliant: TOON output, structured errors,
 actually drive.
 
 Indeed exposes no public employer API, so `indeed-axi` is **browser-only**: a
-visible Chrome on a dedicated persistent profile (manual login, 2FA included)
-that stays alive between commands, plus ref-based interactive primitives
-modeled on `playwright-axi`, plus a `discover` command that records the
-dashboard's own JSON traffic for building domain commands (candidates,
-messages, pipeline moves) later.
+visible browser on a dedicated persistent profile (manual login, 2FA included)
+- or a single tab in the Chrome you already have open - that stays alive
+between commands, plus ref-based interactive primitives modeled on
+`playwright-axi`, plus a `discover` command that records the dashboard's own
+JSON traffic for building domain commands (candidates, messages, pipeline
+moves) later.
 
 ## Install
 
@@ -22,26 +23,66 @@ npx -y indeed-axi@latest jobs list
 npx -y indeed-axi skill install
 ```
 
-Requires Node 20+ and a Chrome/Chromium. By default the daemon runs the
-Playwright-installed browser when available (on macOS its own "Google Chrome
-for Testing.app" - real Chrome engine in a separate app bundle, fully
-isolated from your daily Chrome; install with
-`npx playwright-core install chromium`), falling back to installed Google
-Chrome. Override with `INDEED_BROWSER` (`auto` default, `chromium`, or
-`chrome`) or `INDEED_BROWSER_BIN` (explicit binary path; always wins).
+Requires Node 20+ and a Chromium-family browser. **The browser is whatever the
+Playwright CLI is configured to use** - there is nothing Indeed-specific to
+set. `indeed-axi` reads the same settings `playwright-cli` does, in order,
+later wins per key:
+
+1. `~/.playwright/cli.config.json`
+2. `PLAYWRIGHT_MCP_CONFIG`, else `.playwright/cli.config.json` in the working dir
+3. `PLAYWRIGHT_MCP_BROWSER`, `PLAYWRIGHT_MCP_EXECUTABLE_PATH`,
+   `PLAYWRIGHT_MCP_CDP_ENDPOINT`, `PLAYWRIGHT_MCP_EXTENSION`
+
+With none of these the Playwright CLI default applies: Google Chrome
+(`{"browser":{"launchOptions":{"channel":"chrome"}}}` is the equivalent
+config). `chromium` selects the Playwright-managed build ("Google Chrome for
+Testing"; install with `npx playwright-core install chromium`). Run
+`indeed-axi auth status` to see which browser that resolves to on a machine.
 
 ## Auth
 
 There is nothing to configure - no API key exists. Log in manually once:
 
 ```sh
-indeed-axi auth login    # opens visible Chrome; you log in (2FA included)
+indeed-axi auth login    # opens the browser; you log in (2FA included)
 indeed-axi auth status --browser
 ```
 
-The session lives in a dedicated persistent profile under `~/.indeed-axi/`
-(`INDEED_STATE_DIR` overrides) - never your primary Chrome profile. The
-browser stays open after login so `browser` commands work immediately.
+By default the session lives in a dedicated persistent profile under
+`~/.indeed-axi/` (`INDEED_STATE_DIR` overrides) - never your primary Chrome
+profile. The browser stays open after login so `browser` commands work
+immediately.
+
+### Use your own Chrome instead (Playwright extension)
+
+To work in the Chrome you already have open - signed in as you, no separate
+browser process:
+
+```sh
+PLAYWRIGHT_MCP_EXTENSION=true indeed-axi auth status --browser
+```
+
+That is the mechanism behind `playwright-cli attach --extension`: the
+"Playwright MCP Bridge" extension (Chrome Web Store) connects your running
+Chrome after an approval page in that browser. Set
+`PLAYWRIGHT_MCP_EXTENSION_TOKEN` to the token the extension shows and the
+approval is automatic. `indeed-axi` opens **one tab of its own** and touches
+nothing else: `browser close` closes that tab and the connection, and your
+browser keeps running. `browser.cdpEndpoint` in the Playwright config
+(`"chrome"`, or a URL such as `http://localhost:9222`) attaches over CDP
+instead, with the same one-tab rule. Put either setting in
+`~/.playwright/cli.config.json` or a working-dir `.env` to make it the
+default.
+
+The variable is ordinary environment: exported from your shell profile
+(`~/.zshenv`) it applies to every command, from any directory. To opt a
+single command out - `discover` needs the dedicated profile, for instance:
+
+```sh
+PLAYWRIGHT_MCP_EXTENSION=false indeed-axi discover
+```
+
+`auth status` always shows which mode resolves and from which setting.
 
 ## Commands
 
@@ -59,7 +100,7 @@ browser stays open after login so `browser` commands work immediately.
 | `indeed-axi candidates note <id> --text "..."` | Preview an employer-internal note (`--confirm` to create) |
 | `indeed-axi digest` | Ranked hiring review over the local store (offline): scores, awaiting-reply aging with chase/expire flags |
 | `indeed-axi score record <id> --stage --score --rationale` | Record a screening score locally; `--note --confirm` syncs it into Indeed |
-| `indeed-axi auth login` | Open visible Chrome, wait for manual login |
+| `indeed-axi auth login` | Open the browser, wait for manual login |
 | `indeed-axi auth status` | Session state (`--browser` probes live) |
 | `indeed-axi auth logout` | Close the browser, clear the record (`--purge` deletes the profile) |
 | `indeed-axi browser open` | Start/attach the browser, navigate, snapshot |
@@ -145,15 +186,27 @@ them actionable. Ghost elements (hidden nav clones) never get refs.
 
 ## Browser daemon
 
-All commands share one headed Chrome (the daemon): launched detached on the
-persistent profile with a local DevTools port, reattached over CDP per
-command. `browser close` (or `auth logout`) stops it; a stale state file is
-self-healing. One browser at a time, always headed, always Indeed-only:
+All commands share one headed browser (the daemon) and reattach per command.
+`browser close` (or `auth logout`) ends it; a stale state file is
+self-healing, and a daemon that is not the browser the Playwright config
+selects now is replaced on the next command. One browser at a time, always
+headed, always Indeed-only:
 
+- **Launched (default):** the configured browser starts detached on the
+  persistent Indeed profile with a local DevTools port; commands connect over
+  CDP and disconnect when done.
+- **Your own browser (`PLAYWRIGHT_MCP_EXTENSION`, or `browser.cdpEndpoint`):**
+  a small holder process makes the connection once, opens the one tab that is
+  `indeed-axi`'s, and re-shares the browser on a local endpoint (`browser.bind`,
+  the mechanism behind `playwright-cli attach`). Commands connect to that
+  endpoint and work in that tab only. Closing it leaves the browser running.
 - Navigation and actions are scoped to `*.indeed.com`.
 - Cookies never leave the browser; nothing is exported or replayed.
+- In your own browser, no script is ever added to the browser context (that
+  would reach every tab you have open) and no tab of yours is read or closed.
 - Captured discovery artifacts pass through redaction (no headers, cookies,
-  or credential-shaped keys).
+  or credential-shaped keys). `discover` refuses to run in a browser you are
+  also using: it records the whole context.
 
 ## Discovery
 
@@ -216,14 +269,15 @@ Full requirements live in `REQUIREMENTS.md`.
 ```sh
 npm install -g indeed-axi
 npx -y indeed-axi skill install      # writes the agent skill to ~/.agents/skills/
-indeed-axi auth login                # visible Chrome; log in manually (2FA included)
+indeed-axi auth login                # opens the browser; log in manually (2FA included)
 ```
 
 The skill installer is idempotent (`--force` overwrites a changed version,
 `--dir <path>` targets another skills directory). Optional env:
-`INDEED_STATE_DIR` (default `~/.indeed-axi`), `INDEED_BROWSER` (`auto`
-default, `chromium`, or `chrome`), and `INDEED_BROWSER_BIN` (explicit binary
-path; always wins).
+`INDEED_STATE_DIR` (default `~/.indeed-axi`); the browser itself is chosen
+by the Playwright CLI settings above (there are no `INDEED_BROWSER*`
+variables any more - `PLAYWRIGHT_MCP_BROWSER`, `PLAYWRIGHT_MCP_EXECUTABLE_PATH`
+and friends replace them).
 
 Candidate packets live under `~/.indeed-axi/store/` per machine and are
 never synced - sync them live with `candidates sync` instead. Indeed
