@@ -426,6 +426,45 @@ describe("ensureDaemon", () => {
     } }));
     expect(again.started).toBe(false);
   });
+
+  it("keeps a running extension holder whose profile selection is unchanged", async () => {
+    const dir = tempStateDir();
+    writeDaemonState(dir, EXTENSION_STATE);
+    let holders = 0;
+    const result = await ensureDaemon(
+      dir,
+      depsWith({
+        env: { PLAYWRIGHT_MCP_EXTENSION: "true" },
+        spawnHolder: () => {
+          holders += 1;
+          return fakeHolder([readyLine()]);
+        },
+      }),
+    );
+    expect(result.started).toBe(false);
+    expect(holders).toBe(0);
+  });
+
+  it("replaces a running extension holder when the profile to connect through changed", async () => {
+    const dir = tempStateDir();
+    writeDaemonState(dir, EXTENSION_STATE);
+    const kills: [number, string][] = [];
+    let holders = 0;
+    const result = await ensureDaemon(
+      dir,
+      depsWith({
+        env: { PLAYWRIGHT_MCP_EXTENSION: "true", PLAYWRIGHT_MCP_USER_DATA_DIR: "/other/chrome-profile" },
+        spawnHolder: () => {
+          holders += 1;
+          return fakeHolder([readyLine()]);
+        },
+        kill: (pid, signal) => kills.push([pid, signal]),
+      }),
+    );
+    expect(result.started).toBe(true);
+    expect(holders).toBe(1);
+    expect(kills).toEqual([[5151, "SIGTERM"]]); // the old holder, not the browser
+  });
 });
 
 describe("awaitHolderReady (the holder's startup protocol)", () => {

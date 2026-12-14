@@ -72,6 +72,10 @@ export interface DaemonBrowserInfo {
   binary?: string;
   /** attach: the CDP endpoint, with any credentials removed. */
   endpoint?: string;
+  /** extension: the profile directory the connection is made through, when not the channel's default. */
+  userDataDir?: string;
+  /** extension: the profile inside userDataDir that carries the extension. */
+  profileDirName?: string;
   /** Engine version reported by the browser, when available. */
   version?: string;
 }
@@ -128,6 +132,12 @@ export function daemonBrowserInfo(
     ...(described["channel"] !== undefined ? { channel: described["channel"] as string } : {}),
     ...(described["executable_path"] !== undefined ? { executablePath: described["executable_path"] as string } : {}),
     ...(target.kind === "attach" ? { endpoint: displayEndpoint(target.endpoint) } : {}),
+    ...(target.kind === "extension"
+      ? {
+          ...(target.userDataDir ? { userDataDir: target.userDataDir } : {}),
+          ...(target.profileDirName ? { profileDirName: target.profileDirName } : {}),
+        }
+      : {}),
     ...(extra.binary ? { binary: extra.binary } : {}),
     ...(extra.version ? { version: extra.version } : {}),
   };
@@ -380,8 +390,16 @@ function sameTarget(state: DaemonState, target: BrowserTarget): boolean {
   if (!info || daemonMode(state) !== target.kind) return false;
   if (target.kind === "attach") return info.endpoint === displayEndpoint(target.endpoint);
   // The selection, not the binary it resolved to: a channel maps to the
-  // same executable on every start.
-  return info.channel === target.channel && (info.executablePath ?? undefined) === target.executablePath;
+  // same executable on every start. For the extension, the profile the
+  // connection must go through is part of the selection too.
+  return (
+    info.channel === target.channel &&
+    (info.executablePath ?? undefined) === target.executablePath &&
+    (target.kind === "extension"
+      ? (info.userDataDir ?? undefined) === (target.userDataDir ?? undefined) &&
+        (info.profileDirName ?? undefined) === (target.profileDirName ?? undefined)
+      : true)
+  );
 }
 
 /**
